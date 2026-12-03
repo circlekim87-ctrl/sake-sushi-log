@@ -350,6 +350,17 @@ body[data-tab="grid"] .view{min-height:calc(100vh - 132px)}
 .edph.on{box-shadow:0 0 0 2px var(--gold) inset}
 @media (max-width:360px){.edPhotoGrid{grid-template-columns:repeat(5,1fr)}}
 
+/* --- 1.0.1: 방문 수정 시트의 사진 목록(한 장씩 지우기) --- */
+.vePhotoGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:2px}
+.vePh{position:relative;border-radius:9px;overflow:hidden;aspect-ratio:1;background:var(--bg2)}
+.vePh img{width:100%;height:100%;object-fit:cover;display:block}
+.veDel{position:absolute;top:3px;right:3px;width:20px;height:20px;padding:0;border-radius:50%;
+  border:1.5px solid rgba(255,255,255,.92);background:rgba(18,20,24,.55);color:#fff;
+  font-size:12px;line-height:1;display:grid;place-items:center;cursor:pointer;
+  backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
+.veDel:active{transform:scale(.94)}
+@media (max-width:360px){.vePhotoGrid{grid-template-columns:repeat(3,1fr)}}
+
 /* --- 0.5.0: N번째 방문 · 브랜드별 사케 히스토리 --- */
 .vname{flex-wrap:wrap;row-gap:4px}
 .badge.vord{background:var(--navy);color:#F8F5EC}
@@ -752,6 +763,38 @@ body[data-tab="grid"] .view{min-height:calc(100vh - 132px)}
   "방문 삭제": {
     "en": "Delete visit",
     "ja": "訪問を削除"
+  },
+  "방문 수정": {
+    "en": "Edit visit",
+    "ja": "訪問を編集"
+  },
+  "방문 날짜": {
+    "en": "Visit date",
+    "ja": "訪問日"
+  },
+  "방문 시각": {
+    "en": "Visit time",
+    "ja": "訪問時刻"
+  },
+  "사진 삭제": {
+    "en": "Delete photo",
+    "ja": "写真を削除"
+  },
+  "남은 사진이 없어요. 아래에서 새 사진을 더할 수 있어요.": {
+    "en": "No photos left. You can add new ones below.",
+    "ja": "写真が残っていません。下から新しい写真を追加できます。"
+  },
+  "그날의 기억을 남겨 보세요.": {
+    "en": "Jot down how the night went.",
+    "ja": "その日の記憶を残しておきましょう。"
+  },
+  "방문 날짜를 골라 주세요.": {
+    "en": "Please pick the visit date.",
+    "ja": "訪問日を選んでください。"
+  },
+  "방문 기록을 수정했어요.": {
+    "en": "Visit updated.",
+    "ja": "訪問の記録を更新しました。"
   },
   "마신 곳 · {a}": {
     "en": "Where I drank · {a}",
@@ -3218,7 +3261,8 @@ var ICON = {
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 12l5 5 5-5M5 20h14"/></svg>',
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 14v5h14v-5"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
-  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>'
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px"><path d="M4.5 19.5h4L19 9a2.9 2.9 0 0 0-4-4L4.5 15.5v4Z"/><path d="M13.5 6.5l4 4"/></svg>'
 };
 
 /* ------------------------------ render ------------------------------ */
@@ -4129,9 +4173,128 @@ function openVisit(id) {
   if (v.note) h += '<h4>메모</h4><div class="noteBox">' + esc(v.note) + '</div>';
   h += '<div class="row" style="margin-top:16px;gap:8px">' +
     '<label class="btn ghost" style="flex:1;cursor:pointer"><input type="file" accept="image/*" multiple data-file="visit" data-id="' + v.id + '" style="display:none">' + ICON.camera + '사진 추가</label>' +
-    '<button class="btn danger" data-act="ask-delete-visit" data-id="' + v.id + '">' + ICON.trash + '방문 삭제</button></div>';
+    '<button class="btn" style="flex:1" data-act="edit-visit" data-id="' + v.id + '">' + ICON.pencil + '수정</button></div>' +
+    '<button class="btn danger block" data-act="ask-delete-visit" data-id="' + v.id + '" style="margin-top:8px">' + ICON.trash + '방문 삭제</button>';
   h += '</div></div>';
   openSheet(h);
+}
+/* -------------------- 방문 수정 시트 --------------------
+   방문 상세의 '수정'에서 업장·날짜·시각·메모를 고치고, 사진은 한 장씩 골라
+   지우거나 새로 더한다. 저장할 때만 기록에 반영되고, 지운 사진은 다른 기록이
+   더 이상 쓰지 않을 때만 IndexedDB·메모리에서 정리한다(photoGc). */
+var _ve = null;
+function openVisitEditor(idOrVisit) {
+  var v = (idOrVisit && typeof idOrVisit === 'object') ? idOrVisit : visitById(idOrVisit);
+  if (!v) return;
+  _ve = {
+    id: v.id,
+    draft: {
+      venueId: v.venueId || '',
+      date: v.date || '',
+      time: v.time || '',
+      note: v.note || '',
+      photos: (v.photos || []).slice()
+    }
+  };
+  renderVisitEditor();
+}
+function syncVisitEditor() {
+  if (!_ve) return;
+  var sel = $('#ve-venue'); if (sel) _ve.draft.venueId = sel.value || '';
+  var dt = $('#ve-date'); if (dt) _ve.draft.date = dt.value || '';
+  var tm = $('#ve-time'); if (tm) _ve.draft.time = tm.value || '';
+  var nt = $('#ve-note'); if (nt) _ve.draft.note = nt.value || '';
+}
+function venueOptionsHtml(selId) {
+  var cur = (selId && venueById(selId)) ? selId : '';
+  return state.venues.slice().sort(function (a, b) {
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  }).map(function (v) {
+    return '<option value="' + v.id + '"' + (v.id === cur ? ' selected' : '') + '>' +
+      esc(v.name || '업장 미지정') + '</option>';
+  }).join('');
+}
+function renderVisitEditor() {
+  var ve = _ve;
+  if (!ve) return;
+  var d = ve.draft;
+  var h = sheetHead('방문 수정');
+  h += '<div class="sheetbody">';
+  h += '<div class="field"><label>업장</label><select class="input" id="ve-venue">' +
+    '<option value=""' + (d.venueId ? '' : ' selected') + '>업장 미지정</option>' +
+    venueOptionsHtml(d.venueId) + '</select></div>';
+  h += '<div class="grid2">' +
+    '<div class="field"><label>방문 날짜</label><input class="input" type="date" id="ve-date" value="' + esc(d.date) + '"></div>' +
+    '<div class="field"><label>방문 시각</label><input class="input" type="time" id="ve-time" value="' + esc(d.time) + '"></div></div>';
+  h += '<div class="field"><label>메모</label><textarea class="input" id="ve-note" rows="3" placeholder="그날의 기억을 남겨 보세요.">' + esc(d.note) + '</textarea></div>';
+  h += '<div class="field"><label>사진 ' + d.photos.length + '장</label>';
+  if (d.photos.length) {
+    h += '<div class="vePhotoGrid">';
+    d.photos.forEach(function (p) {
+      h += '<div class="vePh"><img src="' + photoSrc(p) + '" alt="">' +
+        '<button class="veDel" data-act="ve-photo-del" data-id="' + p.id + '" aria-label="사진 삭제">×</button></div>';
+    });
+    h += '</div>';
+  } else {
+    h += '<p class="hint" style="margin:0">남은 사진이 없어요. 아래에서 새 사진을 더할 수 있어요.</p>';
+  }
+  h += '<label class="btn ghost block" style="margin-top:8px;cursor:pointer"><input type="file" accept="image/*" multiple data-file="vedit" style="display:none">' + ICON.camera + '사진 추가</label>';
+  h += '</div>';
+  h += '<button class="btn primary block" data-act="ve-save" style="margin-top:16px;padding:13px">저장</button>';
+  h += '</div>';
+  openSheet(h);
+}
+function removeVisitEditorPhoto(id) {
+  if (!_ve) return;
+  syncVisitEditor();
+  _ve.draft.photos = _ve.draft.photos.filter(function (p) { return p.id !== id; });
+  renderVisitEditor();
+}
+async function addVisitEditorPhotos(files) {
+  var list = files ? files.slice(0) : [];
+  if (!list.length || !_ve) return;
+  var ok = 0, failed = 0;
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i] || (list[i].type && list[i].type.indexOf('image/') !== 0)) continue;
+    if (list.length > 5) toast('사진 ' + (ok + failed + 1) + '/' + list.length + '장 불러오는 중…');
+    try {
+      var r = await photoFromFile(list[i]);
+      if (!_ve) return;
+      _ve.draft.photos.push(r.photo);
+      ok++;
+    } catch (e) { failed++; }
+  }
+  if (ok || failed) {
+    if (!_ve) return;
+    renderVisitEditor();
+    toast('사진 ' + ok + '장 추가' + (failed ? ' · ' + failed + '장 실패' : ''));
+  }
+}
+function saveVisitEditor() {
+  syncVisitEditor();
+  if (!_ve) return;
+  var v = visitById(_ve.id);
+  if (!v) { _ve = null; closeSheet(); return; }
+  var d = _ve.draft;
+  if (!d.date) { toast('방문 날짜를 골라 주세요.'); return; }
+  var before = (v.photos || []).map(function (p) { return p.id; });
+  v.venueId = d.venueId || '';
+  v.date = d.date;
+  v.time = d.time || '';
+  v.note = (d.note || '').trim();
+  v.photos = d.photos.slice();
+  var keep = {};
+  v.photos.forEach(function (p) { keep[p.id] = 1; });
+  var removed = before.filter(function (id) { return !keep[id]; });
+  var id = v.id;
+  _ve = null;
+  saveState();
+  if (removed.length) { try { photoGc(); } catch (e) { /* 정리는 다음 저장에서 */ } }
+  closeSheet();
+  render();
+  applyI18n();
+  openVisit(id);
+  toast('방문 기록을 수정했어요.');
 }
 function openSake(id) {
   var s = sakeById(id);
@@ -5055,6 +5218,9 @@ function onClick(e) {
     case 'edit-sake': openSakeEditor({ sake: sakeById(id) }); break;
     case 'ask-delete-sake': askDeleteSake(id); break;
     case 'ask-delete-visit': askDeleteVisit(id); break;
+    case 'edit-visit': openVisitEditor(id); break;
+    case 've-photo-del': removeVisitEditorPhoto(id); break;
+    case 've-save': saveVisitEditor(); break;
 
     case 'rec-sample': addSamplePhotos(); break;
     case 'rec-reset': ui.rec = newRecord(); render(); break;
@@ -5200,6 +5366,7 @@ function onChange(e) {
     if (kind === 'record') addRecordFiles(list);
     else if (kind === 'grid') addGridFiles(list);
     else if (kind === 'visit') addPhotosToVisit(list, t.getAttribute('data-id'));
+    else if (kind === 'vedit') addVisitEditorPhotos(list);
     else if (kind === 'ai-label') addAiLabelPhoto(list, t.getAttribute('data-ctx') || 'rec');
     else if (kind === 'import') importJson(list[0]);
     return;
