@@ -2401,6 +2401,30 @@ body[data-tab="grid"] .view{min-height:calc(100vh - 132px)}
     "en": "Photo error: {msg}",
     "ja": "写真エラー: {msg}"
   },
+  "오류: {msg}": {
+    "en": "Error: {msg}",
+    "ja": "エラー: {msg}"
+  },
+  "동기화하지 못했어요: {msg}": {
+    "en": "Couldn't sync: {msg}",
+    "ja": "同期できませんでした: {msg}"
+  },
+  "이미 동기화하는 중이에요. 잠시만 기다려 주세요.": {
+    "en": "A sync is already running. Please wait a moment.",
+    "ja": "すでに同期中です。少々お待ちください。"
+  },
+  "로그인이 만료됐어요. 다시 로그인해 주세요.": {
+    "en": "Your sign-in has expired. Please sign in again.",
+    "ja": "ログインの有効期限が切れました。もう一度ログインしてください。"
+  },
+  "로그인이 풀렸어요. 다시 로그인해 주세요.": {
+    "en": "You're signed out. Please sign in again.",
+    "ja": "ログインが解除されました。もう一度ログインしてください。"
+  },
+  "인터넷 연결을 확인해 주세요.": {
+    "en": "Please check your internet connection.",
+    "ja": "インターネット接続を確認してください。"
+  },
   "동기화하는 중이에요.": {
     "en": "Syncing...",
     "ja": "同期しています。"
@@ -7657,6 +7681,8 @@ var CLOUD_SECRETS = ['apiKey', 'apiKeys', 'kakaoKey'];
 var _cloudSession = null;
 var _cloudMeta = null;
 var _cloudBusy = false;
+var _cloudInFlight = null;          /* 진행 중인 최상위 cloudSync() 프로미스 — 중복 클릭은 이게 끝날 때까지 기다린다 */
+var _cloudBusyHit = false;          /* 마지막 시도가 '이미 진행 중'에 걸렸는지 — 토스트에 이유를 보여 준다 */
 var _cloudSuppress = false;
 var _cloudForm = { email: '', password: '', password2: '' };
 var _cloudTab = 'in';               /* 'in' 로그인 · 'up' 회원가입 */
@@ -7812,6 +7838,23 @@ function cloudStatusHint() {
   if (st === 'pending') return '바뀐 기록을 곧 올립니다.';
   if (st === 'synced') return '이 계정으로 로그인한 다른 기기에서도 같은 기록을 볼 수 있어요.';
   return '이 브라우저의 기록을 이 계정에 저장합니다.';
+}
+/* 지금 동기화가 도는 중인가(내부 사진 작업 포함) */
+function cloudSyncBusy() {
+  return !!(_cloudInFlight || _cloudBusy);
+}
+/* 왜 실패했는지 한 줄로 — '잠시 후 다시 시도'만 보여 주지 않는다 */
+function cloudSyncFailMessage() {
+  if (!cloudReady()) return '로그인이 풀렸어요. 다시 로그인해 주세요.';
+  if (_cloudBusyHit) return '이미 동기화하는 중이에요. 잠시만 기다려 주세요.';
+  var st = cloudStatus();
+  var m = cloudMetaRead();
+  if (st === 'offline') return '인터넷 연결을 확인해 주세요.';
+  if (st === 'setup') return '클라우드 설정 대기 중이에요. SQL을 먼저 실행해 주세요.';
+  if (st === 'conflict') return '어느 기록을 남길지 골라 주세요.';
+  if (st === 'error') return '동기화하지 못했어요: ' + (m.message || '잠시 후 다시 시도해 주세요.');
+  if (st === 'syncing') return '이미 동기화하는 중이에요. 잠시만 기다려 주세요.';
+  return '동기화하지 못했어요. 잠시 후 다시 시도해 주세요.';
 }
 
 /* ------------------------------ HTTP ------------------------------ */
@@ -8265,7 +8308,9 @@ async function cloudRemoteData(tok) {
   return { ok: true, empty: false, updated: String(row.updated_at || ''), data: row.data };
 }
 async function cloudPush(force) {
-  if (!cloudReady() || _cloudBusy) return false;
+  if (!cloudReady()) { cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.'); return false; }
+  if (_cloudBusy) { _cloudBusyHit = true; return false; }
+  _cloudBusyHit = false;
   _cloudBusy = true;
   var startedDirty = cloudMetaRead().dirtyAt;
   cloudPhotoCycleBegin();
@@ -8273,7 +8318,7 @@ async function cloudPush(force) {
   if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
   try {
     var tok = await cloudToken();
-    if (!tok) { cloudSetStatus('error', '다시 로그인해 주세요.'); return false; }
+    if (!tok) { cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.'); return false; }
     await cloudUploadPhotos(tok);
     var r = await cloudFetch('/rest/v1/' + CLOUD_TABLE + '?on_conflict=user_id', {
       method: 'POST', token: tok,
@@ -8311,14 +8356,16 @@ async function cloudPush(force) {
   }
 }
 async function cloudPull(force) {
-  if (!cloudReady() || _cloudBusy) return false;
+  if (!cloudReady()) { cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.'); return false; }
+  if (_cloudBusy) { _cloudBusyHit = true; return false; }
+  _cloudBusyHit = false;
   _cloudBusy = true;
   cloudPhotoCycleBegin();
   cloudSetStatus('syncing');
   if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
   try {
     var tok = await cloudToken();
-    if (!tok) { cloudSetStatus('error', '다시 로그인해 주세요.'); return false; }
+    if (!tok) { cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.'); return false; }
     var r = await cloudRemoteData(tok);
     if (!r.ok) {
       cloudSetStatus(r.missing ? 'setup' : 'error', r.error || '');
@@ -8345,11 +8392,46 @@ async function cloudPull(force) {
 }
 /* 지금 상태를 보고 올릴지/내릴지/멈출지 정한다. 강제 덮어쓰기는 하지 않는다. */
 async function cloudSync(silent) {
-  if (!cloudReady()) return false;
-  if (_cloudBusy) return false;
+  if (!cloudReady()) {
+    /* 세션이 풀렸거나 로그인 전 — 원인을 남겨 설정 화면·토스트에 보이게 한다 */
+    cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+    if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
+    return false;
+  }
+  if (_cloudInFlight) {
+    /* 이미 같은 동기화가 도는 중 — 수동 클릭은 false 로 끊지 않고 끝난 결과를 이어받는다.
+       (자동·무음 동기화는 기다리지 않는다: 같은 일을 겹쳐 돌리지 않으려고) */
+    if (silent) return false;
+    var prev = false;
+    try { prev = await _cloudInFlight; } catch (e) { prev = false; }
+    _cloudBusyHit = false;
+    /* 기다리는 사이에 저장된 변경이 남아 있으면 한 번 더 예약한다(변경 유실 없게) */
+    if (cloudMetaRead().dirtyAt && !_cloudBusy) cloudSchedule(600);
+    return prev === true;
+  }
+  if (_cloudBusy) {
+    /* 사진 올리기·받기나 로그인 처리 등 다른 작업이 도는 중 */
+    _cloudBusyHit = true;
+    return false;
+  }
+  _cloudBusyHit = false;
+  _cloudInFlight = cloudRunSync(silent);
+  try {
+    return await _cloudInFlight;
+  } finally {
+    _cloudInFlight = null;
+  }
+}
+async function cloudRunSync(silent) {
   var m = cloudMetaRead();
   var token = await cloudToken();
-  if (!token) { cloudUpdateBadge(); return false; }
+  if (!token) {
+    /* 세션 만료·로그아웃 — 저장된 기록은 그대로 두고 이유만 남긴다 */
+    cloudSetStatus('error', '로그인이 만료됐어요. 다시 로그인해 주세요.');
+    cloudUpdateBadge();
+    if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
+    return false;
+  }
   _cloudBusy = true;
   cloudPhotoCycleBegin();
   var remote;
@@ -8464,6 +8546,11 @@ function cloudSettingsHtml() {
     '<span class="lbl">' + esc(cloudEmail() || '로그인됨') + '</span>' +
     '<span class="cloudpill">' + esc(cloudStatusText()) + '</span></div>';
   h += '<p class="hint" style="margin:9px 2px 0">' + esc(cloudStatusHint()) + '</p>';
+  /* 왜 실패했는지 — 토스트가 사라져도 설정 화면에는 남긴다 */
+  var _errMsg = String(cloudMetaRead().message || '');
+  if ((st === 'error' || st === 'offline') && _errMsg) {
+    h += '<p class="hint" style="margin:4px 2px 0;color:var(--danger)">' + esc(T('오류: ' + _errMsg)) + '</p>';
+  }
   var _phTxt = cloudPhotoStatusText();
   if (_phTxt) h += '<p class="hint" style="margin:4px 2px 0">' + esc(_phTxt) + '</p>';
   h += '<div class="row" style="gap:7px;margin-top:9px">' +
@@ -8844,7 +8931,8 @@ function cloudOnClick(e) {
     case 'cloud-reset-save': cloudDoResetSave(); break;
     case 'cloud-close': closeSheet(); break;
     case 'cloud-sync':
-      toast('동기화하는 중이에요.');
+      /* 이미 도는 동기화가 있으면 바로 실패로 보이지 않게 끝날 때까지 기다린다 */
+      toast(T(cloudSyncBusy() ? '이미 동기화하는 중이에요. 잠시만 기다려 주세요.' : '동기화하는 중이에요.'));
       cloudSync().then(function (ok) {
         var cyc = _photoCycle || {};
         var m = cloudMetaRead();
@@ -8858,9 +8946,9 @@ function cloudOnClick(e) {
           if (m.photoError) msg += ' ' + T('사진 오류: ' + m.photoError);
           toast(msg);
         }
-        else if (cloudStatus() === 'setup') toast('클라우드 설정 대기 중이에요. SQL을 먼저 실행해 주세요.');
-        else if (cloudStatus() === 'conflict') toast('어느 기록을 남길지 골라 주세요.');
-        else toast('동기화하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        else if (cloudStatus() === 'setup') toast(T('클라우드 설정 대기 중이에요. SQL을 먼저 실행해 주세요.'));
+        else if (cloudStatus() === 'conflict') toast(T('어느 기록을 남길지 골라 주세요.'));
+        else toast(T(cloudSyncFailMessage()));
       });
       break;
     case 'cloud-signout':
@@ -8874,7 +8962,7 @@ function cloudOnClick(e) {
       confirmSheet('이 기기 기록 올리기', '클라우드에 있는 이 계정의 기록을 이 기기 기록으로 바꿉니다.', '올리기', false, function () {
         closeSheet();
         cloudPush().then(function (ok) {
-          toast(ok ? '이 기기 기록을 계정에 올렸어요.' : '올리지 못했어요. 잠시 후 다시 시도해 주세요.');
+          toast(ok ? '이 기기 기록을 계정에 올렸어요.' : T(cloudSyncFailMessage()));
           cloudRefreshSettings();
         });
       });
@@ -8883,7 +8971,8 @@ function cloudOnClick(e) {
       confirmSheet('클라우드에서 불러오기', '이 기기의 기록을 계정에 저장된 기록으로 바꿉니다. 아직 올리지 않은 이 기기의 변경은 사라져요.', '불러오기', false, function () {
         closeSheet();
         cloudPull().then(function (ok) {
-          toast(ok ? '계정의 기록을 불러왔어요.' : '불러올 기록이 없거나 실패했어요.');
+          toast(ok ? '계정의 기록을 불러왔어요.'
+            : (cloudStatus() === 'idle' ? '불러올 기록이 없거나 실패했어요.' : T(cloudSyncFailMessage())));
           cloudRefreshSettings();
         });
       });
@@ -8891,14 +8980,15 @@ function cloudOnClick(e) {
     case 'cloud-take-remote':
       closeSheet();
       cloudPull().then(function (ok) {
-        toast(ok ? '클라우드 기록을 불러왔어요.' : '불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+        toast(ok ? '클라우드 기록을 불러왔어요.'
+          : (cloudStatus() === 'idle' ? '불러올 기록이 없거나 실패했어요.' : T(cloudSyncFailMessage())));
         cloudRefreshSettings();
       });
       break;
     case 'cloud-take-local':
       closeSheet();
       cloudPush().then(function (ok) {
-        toast(ok ? '이 기기 기록을 올렸어요.' : '올리지 못했어요. 잠시 후 다시 시도해 주세요.');
+        toast(ok ? '이 기기 기록을 올렸어요.' : T(cloudSyncFailMessage()));
         cloudRefreshSettings();
       });
       break;
@@ -8979,6 +9069,10 @@ if (typeof __TEST__ !== 'undefined') {
   __TEST__.cloudSettingsHtml = cloudSettingsHtml;
   __TEST__.cloudRedirect = cloudRedirect;
   __TEST__.cloudAuthFailMessage = cloudAuthFailMessage;
+  __TEST__.cloudSync = function (silent) { return cloudSync(silent); };
+  __TEST__.cloudSyncBusy = cloudSyncBusy;
+  __TEST__.cloudSyncFailMessage = cloudSyncFailMessage;
+  __TEST__.cloudInFlight = function () { return _cloudInFlight; };
 }
 
 
