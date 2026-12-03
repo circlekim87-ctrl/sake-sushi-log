@@ -2373,6 +2373,34 @@ body[data-tab="grid"] .view{min-height:calc(100vh - 132px)}
     "en": "Synced.",
     "ja": "同期しました。"
   },
+  "사진 {n}장 동기화됨": {
+    "en": "{n} photos synced",
+    "ja": "写真{n}枚を同期済み"
+  },
+  "사진 {n}장 중 {m}장이 이 기기에 없어요": {
+    "en": "{m} of {n} photos are not on this device",
+    "ja": "写真{n}枚のうち{m}枚がこの端末にありません"
+  },
+  "사진 {n}장 중 {m}장은 아직 안 올렸어요": {
+    "en": "{m} of {n} photos are not uploaded yet",
+    "ja": "写真{n}枚のうち{m}枚はまだアップロードしていません"
+  },
+  "사진 {n}장 올렸어요": {
+    "en": "Uploaded {n} photos",
+    "ja": "写真{n}枚をアップロードしました"
+  },
+  "사진 {n}장 받았어요": {
+    "en": "Downloaded {n} photos",
+    "ja": "写真{n}枚をダウンロードしました"
+  },
+  "사진 {n}장 올리고 {m}장 받았어요": {
+    "en": "Uploaded {n} photos and downloaded {m}",
+    "ja": "写真{n}枚をアップロードし、{m}枚をダウンロードしました"
+  },
+  "사진 오류: {msg}": {
+    "en": "Photo error: {msg}",
+    "ja": "写真エラー: {msg}"
+  },
   "동기화하는 중이에요.": {
     "en": "Syncing...",
     "ja": "同期しています。"
@@ -7947,30 +7975,42 @@ function cloudPayload() {
 }
 /* 사진 한 장의 '참조만' — 바이트는 Storage 로, 기록에는 id 참조만 */
 function cloudPhotoRefOnly(p) {
-  var q = {};
-  if (p == null) return q;
+  if (p == null) return '';
   if (typeof p === 'string') {
-    q.src = p.indexOf('data:image/') === 0 ? '' : p;
-    return q;
+    /* 문자열 참조('idb:p_...')는 객체로 감싸지 않고 그대로 남긴다 — 감싸면 id 를 잃는다 */
+    return p.indexOf('data:image/') === 0 ? '' : p;
   }
+  var q = {};
   Object.keys(p).forEach(function (k) { if (k !== 'src') q[k] = p[k]; });
   var s = p.src || '';
   if (s.indexOf('data:image/') === 0) q.src = p.id ? 'idb:' + p.id : '';
   else q.src = s;
   return q;
 }
-/* 기록 안의 사진 객체를 모두 모은다(중복 id 제거) */
+/* 사진 참조에서 IndexedDB 사진 ID 만 뽑는다.
+   사케 라벨 사진(s.photo)은 'idb:p_...' 문자열이거나 { src:'idb:p_...' } 객체일 수 있어
+   방문 사진({ id, src })과 같은 방식으로 다뤄야 동기화에서 빠지지 않는다. */
+function cloudPhotoRefId(ph) {
+  if (!ph) return '';
+  if (typeof ph === 'string') return ph.indexOf('idb:') === 0 ? ph.slice(4) : '';
+  if (typeof ph !== 'object') return '';
+  if (ph.id) return String(ph.id);
+  var src = (typeof ph.src === 'string') ? ph.src : '';
+  return src.indexOf('idb:') === 0 ? src.slice(4) : '';
+}
+/* 기록 안의 사진 참조를 모두 모은다(중복 id 제거). 문자열·객체 어느 쪽이든 id 가 있으면 포함. */
 function cloudPhotoRefs() {
   var seen = {}, out = [];
   function add(ph) {
     if (!ph) return;
-    var obj = (typeof ph === 'string') ? { src: ph } : ph;
-    var id = obj.id || '';
+    if (typeof ph === 'object' && ph.sample) return;
+    var id = cloudPhotoRefId(ph);
     if (!id) return;
-    if (obj.sample) return;
     if (seen[id]) return;
     seen[id] = 1;
-    out.push(obj);
+    if (typeof ph === 'string') { out.push({ id: id, src: ph }); return; }
+    if (!ph.id) { out.push({ id: id, src: (typeof ph.src === 'string' && ph.src) ? ph.src : ('idb:' + id) }); return; }
+    out.push(ph);
   }
   (state.visits || []).forEach(function (v) { (v.photos || []).forEach(add); });
   (state.sakes || []).forEach(function (s) { if (s.photo) add(s.photo); });
@@ -8039,15 +8079,39 @@ function cloudPhotoNeedsDownload(list) {
     return (p.src || '').indexOf('seed:') !== 0;
   });
 }
+/* 사진 한 장이 실패했을 때 사용자에게 보여 줄 한 줄 — 상태 코드와 서버 메시지 */
+function cloudPhotoFailText(kind, r) {
+  var st = (r && r.status) || 0;
+  var msg = '';
+  try { msg = (cloudErrorInfo(r || {}).msg || ''); } catch (e) { msg = ''; }
+  if (msg === 'HTTP ' + st) msg = '';
+  return kind + ' ' + (st || '?') + (msg ? (': ' + msg) : '');
+}
+/* 이번 동기화 회차의 사진 결과 (토스트·설정 표시용) */
+var _photoCycle = { up: 0, down: 0, failed: 0 };
+function cloudPhotoCycleBegin() {
+  _photoCycle = { up: 0, down: 0, failed: 0 };
+  cloudMetaRead().photoError = '';
+}
+/* 마지막 사진 동기화 결과를 메타에 남긴다(회차별 누적) */
+function cloudPhotoSyncMark(patch) {
+  var m = cloudMetaRead();
+  var last = (m.lastPhotoSync && typeof m.lastPhotoSync === 'object') ? m.lastPhotoSync : {};
+  Object.keys(patch || {}).forEach(function (k) { last[k] = patch[k]; });
+  last.at = Date.now();
+  m.lastPhotoSync = last;
+  return last;
+}
 /* 사진 올리기 — 이 기기에 바이트가 있고 아직 안 올린 것만 */
 async function cloudUploadPhotos(tok) {
   await cloudPhotosReady();
   var list = cloudPhotoRefs();
   var m = cloudMetaRead();
+  m.photoError = '';
   var todo = list.filter(function (p) {
     return p.id && m.uploaded[p.id] !== 1 && m.uploaded[p.id] !== 'big';
   });
-  var done = 0;
+  var done = 0, failed = 0;
   for (var i = 0; i < todo.length; i++) {
     var p = todo[i];
     var data = cloudPhotoData(p);
@@ -8062,18 +8126,30 @@ async function cloudUploadPhotos(tok) {
         contentType: blob.type || 'image/jpeg', headers: { 'x-upsert': 'true' }
       });
       if (!r.ok) {
-        if (cloudIsSetupMissing(r)) { m.setup = 'photo'; m['photoError'] = cloudErrorInfo(r).msg; cloudMetaWrite(); return done; }
-        m['photoError'] = cloudErrorInfo(r).msg;
+        if (cloudIsSetupMissing(r)) {
+          m.setup = 'photo';
+          m.photoError = cloudPhotoFailText('업로드', r);
+          _photoCycle.failed++;
+          cloudPhotoSyncMark({ up: done, upFailed: failed, total: list.length });
+          cloudMetaWrite();
+          return done;
+        }
+        m.photoError = cloudPhotoFailText('업로드', r);
+        failed++;
         continue;
       }
       m.uploaded[p.id] = 1;
       delete m.miss[p.id];
       done++;
     } catch (e) {
-      m['photoError'] = (e && e.message) || 'upload-fail';
+      m.photoError = '업로드 실패: ' + ((e && e.message) || 'network');
+      failed++;
       break;
     }
   }
+  _photoCycle.up += done;
+  _photoCycle.failed += failed;
+  cloudPhotoSyncMark({ up: done, upFailed: failed, total: list.length });
   cloudMetaWrite();
   return done;
 }
@@ -8092,21 +8168,36 @@ async function cloudDownloadPhotos(tok) {
     seen[p.id] = 1;
     return true;
   });
-  var got = 0;
+  var got = 0, failed = 0;
   for (var i = 0; i < todo.length; i++) {
     var p = todo[i];
     try {
       var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
         cloudPhotoPath(p.id), { token: tok, binary: true });
       if (!r.ok || !r.blob) {
-        /* 아직 다른 기기에서도 안 올라온 사진일 수 있다 — 다음 동기화에서 다시 본다 */
+        /* 404·NoSuchKey 는 아직 어느 기기에서도 안 올린 사진일 수 있다 — 다음 동기화에서 다시 본다.
+           그 밖의 오류(401·403·500 등)는 원인을 알 수 있게 남긴다. */
+        if (r && !r.ok && r.status !== 404 && !cloudIsSetupMissing(r)) {
+          failed++;
+          if (!m.photoError) m.photoError = cloudPhotoFailText('다운로드', r);
+        }
         continue;
       }
       var data = await cloudBlobDataUrl(r.blob);
       var ref = await photoStore(p.id, data);
       if (ref) { p.src = ref; got++; }
-    } catch (e) { /* 한 장 실패는 넘어간다 */ }
+    } catch (e) {
+      failed++;
+      if (!m.photoError) m.photoError = '다운로드 실패: ' + ((e && e.message) || 'network');
+    }
   }
+  var missing = 0;
+  list.forEach(function (q) {
+    if (!(typeof PHOTO_MEM !== 'undefined' && PHOTO_MEM[q.id])) missing++;
+  });
+  _photoCycle.down += got;
+  _photoCycle.failed += failed;
+  cloudPhotoSyncMark({ down: got, downFailed: failed, total: list.length, missing: missing });
   cloudMetaWrite();
   if (got) {
     _cloudSuppress = true;
@@ -8177,6 +8268,7 @@ async function cloudPush(force) {
   if (!cloudReady() || _cloudBusy) return false;
   _cloudBusy = true;
   var startedDirty = cloudMetaRead().dirtyAt;
+  cloudPhotoCycleBegin();
   cloudSetStatus('syncing');
   if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
   try {
@@ -8221,6 +8313,7 @@ async function cloudPush(force) {
 async function cloudPull(force) {
   if (!cloudReady() || _cloudBusy) return false;
   _cloudBusy = true;
+  cloudPhotoCycleBegin();
   cloudSetStatus('syncing');
   if (typeof cloudRefreshSettings === 'function') cloudRefreshSettings();
   try {
@@ -8258,6 +8351,7 @@ async function cloudSync(silent) {
   var token = await cloudToken();
   if (!token) { cloudUpdateBadge(); return false; }
   _cloudBusy = true;
+  cloudPhotoCycleBegin();
   var remote;
   try {
     remote = await cloudRemoteMeta(token);
@@ -8329,6 +8423,22 @@ function cloudUpdateBadge() {
 }
 
 /* ------------------------------ 화면: 설정 카드 ------------------------------ */
+/* 사진 동기화 상태 한 줄 — 기록이 아니라 사진이 몇 장 오갔는지·왜 실패했는지 보이게 */
+function cloudPhotoStatusText() {
+  var m = cloudMetaRead();
+  var refs = cloudPhotoRefs();
+  if (m.photoError) return '사진 오류: ' + m.photoError;
+  if (!refs.length) return '';
+  var up = 0, here = 0;
+  refs.forEach(function (p) {
+    if (m.uploaded[p.id] === 1) up++;
+    if (typeof PHOTO_MEM !== 'undefined' && PHOTO_MEM[p.id]) here++;
+  });
+  var missing = refs.length - here;
+  if (missing > 0) return '사진 ' + refs.length + '장 중 ' + missing + '장이 이 기기에 없어요';
+  if (up < refs.length) return '사진 ' + refs.length + '장 중 ' + (refs.length - up) + '장은 아직 안 올렸어요';
+  return '사진 ' + refs.length + '장 동기화됨';
+}
 function cloudSettingsHtml() {
   var h = '';
   h += '<div class="tiny" style="letter-spacing:.12em;font-weight:700;margin:0 2px 8px">클라우드 · 계정</div>';
@@ -8353,6 +8463,8 @@ function cloudSettingsHtml() {
     '<span class="lbl">' + esc(cloudEmail() || '로그인됨') + '</span>' +
     '<span class="cloudpill">' + esc(cloudStatusText()) + '</span></div>';
   h += '<p class="hint" style="margin:9px 2px 0">' + esc(cloudStatusHint()) + '</p>';
+  var _phTxt = cloudPhotoStatusText();
+  if (_phTxt) h += '<p class="hint" style="margin:4px 2px 0">' + esc(_phTxt) + '</p>';
   h += '<div class="row" style="gap:7px;margin-top:9px">' +
     '<button class="btn" style="flex:1" data-act="cloud-sync">지금 동기화</button>' +
     '<button class="btn ghost" style="flex:1" data-act="cloud-signout">로그아웃</button></div>';
@@ -8733,7 +8845,18 @@ function cloudOnClick(e) {
     case 'cloud-sync':
       toast('동기화하는 중이에요.');
       cloudSync().then(function (ok) {
-        if (ok) toast('동기화했어요.');
+        var cyc = _photoCycle || {};
+        var m = cloudMetaRead();
+        var photoMsg = '';
+        if (cyc.up && cyc.down) photoMsg = '사진 ' + cyc.up + '장 올리고 ' + cyc.down + '장 받았어요';
+        else if (cyc.up) photoMsg = '사진 ' + cyc.up + '장 올렸어요';
+        else if (cyc.down) photoMsg = '사진 ' + cyc.down + '장 받았어요';
+        if (ok) {
+          var msg = '동기화했어요.';
+          if (photoMsg) msg += ' ' + T(photoMsg);
+          if (m.photoError) msg += ' ' + T('사진 오류: ' + m.photoError);
+          toast(msg);
+        }
         else if (cloudStatus() === 'setup') toast('클라우드 설정 대기 중이에요. SQL을 먼저 실행해 주세요.');
         else if (cloudStatus() === 'conflict') toast('어느 기록을 남길지 골라 주세요.');
         else toast('동기화하지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -8843,6 +8966,12 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
 if (typeof __TEST__ !== 'undefined') {
   __TEST__.cloudPayload = cloudPayload;
   __TEST__.cloudPhotoRefOnly = cloudPhotoRefOnly;
+  __TEST__.cloudPhotoRefId = cloudPhotoRefId;
+  __TEST__.cloudPhotoRefs = cloudPhotoRefs;
+  __TEST__.cloudPhotoNeedsUpload = cloudPhotoNeedsUpload;
+  __TEST__.cloudPhotoNeedsDownload = cloudPhotoNeedsDownload;
+  __TEST__.cloudPhotoStatusText = cloudPhotoStatusText;
+  __TEST__.cloudMeta = cloudMetaRead;
   __TEST__.cloudIsEmail = cloudIsEmail;
   __TEST__.cloudParseAuthHash = cloudParseAuthHash;
   __TEST__.cloudStatusText = cloudStatusText;
