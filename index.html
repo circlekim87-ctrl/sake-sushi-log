@@ -8312,7 +8312,31 @@ function cloudPhotoSyncMark(patch) {
   m.lastPhotoSync = last;
   return last;
 }
-/* 사진 올리기 — 이 기기에 바이트가 있고 아직 안 올린 것만 */
+/* 사진을 한꺼번에 몇 장까지 주고받을지 — 4장이면 체감 속도가 크게 오르고 연결은 넉넉히 남는다 */
+var CLOUD_PHOTO_CONCURRENCY = 4;
+/* 받은 사진을 몇 장마다 화면에 그릴지 — 기다리는 동안에도 사진이 차오르는 게 보이게 */
+var CLOUD_PHOTO_PAINT_EVERY = 4;
+/* 작은 동시성 제한 실행기 — 한꺼번에 limit 개까지만 fn 을 돌리고 결과를 입력 순서대로 돌려준다.
+   한 작업이 실패(예외)해도 나머지 작업은 계속 돈다: 실패한 자리는 { error } 로 남는다.
+   (예전 for 루프는 한 장에서 네트워크 오류가 나면 뒤의 사진을 전부 버렸다) */
+async function cloudMapLimit(arr, limit, fn) {
+  var list = arr || [];
+  var n = Math.max(1, Math.min(Number(limit) || 1, list.length || 1));
+  var out = new Array(list.length);
+  var next = 0;
+  async function worker() {
+    while (next < list.length) {
+      var i = next++;
+      try { out[i] = await fn(list[i], i); }
+      catch (e) { out[i] = { error: (e && e.message) || String(e || 'error') }; }
+    }
+  }
+  var running = [];
+  for (var w = 0; w < n; w++) running.push(worker());
+  await Promise.all(running);
+  return out;
+}
+/* 사진 올리기 — 이 기기에 바이트가 있고 아직 안 올린 것만, 4장씩 동시에 */
 async function cloudUploadPhotos(tok) {
   await cloudPhotosReady();
   var list = cloudPhotoRefs();
@@ -8321,15 +8345,23 @@ async function cloudUploadPhotos(tok) {
   var todo = list.filter(function (p) {
     return p.id && m.uploaded[p.id] !== 1 && m.uploaded[p.id] !== 'big';
   });
-  var done = 0, failed = 0;
-  for (var i = 0; i < todo.length; i++) {
-    var p = todo[i];
-    var data = cloudPhotoData(p);
-    /* 바이트가 없으면 영구 skip 으로 막지 않는다 — 다음 동기화에서 다시 시도 */
-    if (!data) { delete m.uploaded[p.id]; continue; }
-    var size = Math.round(data.length * 0.75);
-    if (size > CLOUD_PHOTO_MAX) { m.uploaded[p.id] = 'big'; continue; }
+  var done = 0, failed = 0, settled = 0, stopped = false;
+  /* 여러 워커가 끝날 때마다 세고, 몇 장마다 메타를 남긴다(중간에 창을 닫아도 올린 것은 다시 올리지 않게) */
+  var note = function () {
+    settled++;
+    if (settled % CLOUD_PHOTO_CONCURRENCY === 0) {
+      cloudPhotoSyncMark({ up: done, upFailed: failed, total: list.length });
+      cloudMetaWrite();
+    }
+  };
+  await cloudMapLimit(todo, CLOUD_PHOTO_CONCURRENCY, async function (p) {
+    if (stopped) { note(); return; }
     try {
+      var data = cloudPhotoData(p);
+      /* 바이트가 없으면 영구 skip 으로 막지 않는다 — 다음 동기화에서 다시 시도 */
+      if (!data) { delete m.uploaded[p.id]; note(); return; }
+      var size = Math.round(data.length * 0.75);
+      if (size > CLOUD_PHOTO_MAX) { m.uploaded[p.id] = 'big'; note(); return; }
       var blob = await cloudDataUrlBlob(data);
       var r = await cloudFetch('/storage/v1/object/' + CLOUD_BUCKET + '/' + cloudPhotoPath(p.id), {
         method: 'POST', token: tok, rawBody: blob,
@@ -8337,33 +8369,40 @@ async function cloudUploadPhotos(tok) {
       });
       if (!r.ok) {
         if (cloudIsSetupMissing(r)) {
-          m.setup = 'photo';
-          m.photoError = cloudPhotoFailText('업로드', r);
-          _photoCycle.failed++;
-          cloudPhotoSyncMark({ up: done, upFailed: failed, total: list.length });
-          cloudMetaWrite();
-          return done;
+          /* 버킷·정책이 아직 없다 — 새 요청은 더 보내지 않고 이유만 남긴다 */
+          if (!stopped) {
+            stopped = true;
+            m.setup = 'photo';
+            m.photoError = cloudPhotoFailText('업로드', r);
+          }
+          failed++;
+          note();
+          return;
         }
-        m.photoError = cloudPhotoFailText('업로드', r);
+        /* 이 한 장만 실패로 세고 나머지는 계속 올린다 (첫 실패 이유를 남긴다) */
+        if (!m.photoError) m.photoError = cloudPhotoFailText('업로드', r);
         failed++;
-        continue;
+        note();
+        return;
       }
       m.uploaded[p.id] = 1;
       delete m.miss[p.id];
       done++;
+      note();
     } catch (e) {
-      m.photoError = '업로드 실패: ' + ((e && e.message) || 'network');
+      /* 네트워크 오류도 그 한 장만 실패 — 뒤에 남은 사진은 계속 간다 */
+      if (!m.photoError) m.photoError = '업로드 실패: ' + ((e && e.message) || 'network');
       failed++;
-      break;
+      note();
     }
-  }
+  });
   _photoCycle.up += done;
   _photoCycle.failed += failed;
   cloudPhotoSyncMark({ up: done, upFailed: failed, total: list.length });
   cloudMetaWrite();
   return done;
 }
-/* 사진 내려받기 — 이 기기에 없는 사진을 Storage 에서 받아 IndexedDB 에 캐시 */
+/* 사진 내려받기 — 이 기기에 없는 사진을 Storage 에서 4장씩 받아 IndexedDB 에 캐시 */
 async function cloudDownloadPhotos(tok) {
   await cloudPhotosReady();
   var list = cloudPhotoRefs();
@@ -8378,28 +8417,43 @@ async function cloudDownloadPhotos(tok) {
     seen[p.id] = 1;
     return true;
   });
-  var got = 0, failed = 0;
-  for (var i = 0; i < todo.length; i++) {
-    var p = todo[i];
-    try {
-      var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
-        cloudPhotoPath(p.id), { token: tok, binary: true });
-      if (!r.ok || !r.blob) {
-        /* 404·NoSuchKey 는 아직 어느 기기에서도 안 올린 사진일 수 있다 — 다음 동기화에서 다시 본다.
-           그 밖의 오류(401·403·500 등)는 원인을 알 수 있게 남긴다. */
-        if (r && !r.ok && r.status !== 404 && !cloudIsSetupMissing(r)) {
-          failed++;
-          if (!m.photoError) m.photoError = cloudPhotoFailText('다운로드', r);
+  var got = 0, failed = 0, painted = 0;
+  var wasSuppress = _cloudSuppress === true;
+  /* 받는 동안의 화면 갱신이 저장(→ 다시 올리기 예약)을 만들지 않게 잠근다. 끝나면 원래대로 */
+  _cloudSuppress = true;
+  try {
+    await cloudMapLimit(todo, CLOUD_PHOTO_CONCURRENCY, async function (p) {
+      try {
+        var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
+          cloudPhotoPath(p.id), { token: tok, binary: true });
+        if (!r.ok || !r.blob) {
+          /* 404·NoSuchKey 는 아직 어느 기기에서도 안 올린 사진일 수 있다 — 다음 동기화에서 다시 본다.
+             그 밖의 오류(401·403·500 등)는 원인을 알 수 있게 남긴다. */
+          if (r && !r.ok && r.status !== 404 && !cloudIsSetupMissing(r)) {
+            failed++;
+            if (!m.photoError) m.photoError = cloudPhotoFailText('다운로드', r);
+          }
+          return;
         }
-        continue;
+        var data = await cloudBlobDataUrl(r.blob);
+        var ref = await photoStore(p.id, data);
+        if (!ref) return;
+        p.src = ref;
+        got++;
+        /* 다 끝나길 기다리지 않고 몇 장마다 그린다 — 기다리는 동안 사진이 차오르는 게 보인다.
+           저장(saveState)은 아래에서 마지막에 한 번만 한다 */
+        if (got - painted >= CLOUD_PHOTO_PAINT_EVERY) {
+          painted = got;
+          if (typeof render === 'function') render();
+          if (typeof applyI18n === 'function') applyI18n();
+        }
+      } catch (e) {
+        failed++;
+        if (!m.photoError) m.photoError = '다운로드 실패: ' + ((e && e.message) || 'network');
       }
-      var data = await cloudBlobDataUrl(r.blob);
-      var ref = await photoStore(p.id, data);
-      if (ref) { p.src = ref; got++; }
-    } catch (e) {
-      failed++;
-      if (!m.photoError) m.photoError = '다운로드 실패: ' + ((e && e.message) || 'network');
-    }
+    });
+  } finally {
+    _cloudSuppress = wasSuppress;
   }
   var missing = 0;
   list.forEach(function (q) {
@@ -8411,7 +8465,7 @@ async function cloudDownloadPhotos(tok) {
   cloudMetaWrite();
   if (got) {
     _cloudSuppress = true;
-    try { saveState(); } finally { _cloudSuppress = false; }
+    try { saveState(); } finally { _cloudSuppress = wasSuppress; }
     if (typeof render === 'function') render();
     if (typeof applyI18n === 'function') applyI18n();
   }
@@ -9229,6 +9283,12 @@ if (typeof __TEST__ !== 'undefined') {
   __TEST__.cloudPhotoNeedsUpload = cloudPhotoNeedsUpload;
   __TEST__.cloudPhotoNeedsDownload = cloudPhotoNeedsDownload;
   __TEST__.cloudPhotoStatusText = cloudPhotoStatusText;
+  __TEST__.cloudMapLimit = cloudMapLimit;
+  __TEST__.cloudUploadPhotos = cloudUploadPhotos;
+  __TEST__.cloudDownloadPhotos = cloudDownloadPhotos;
+  __TEST__.cloudPhotoCycleBegin = cloudPhotoCycleBegin;
+  __TEST__.cloudPhotoConcurrency = function () { return CLOUD_PHOTO_CONCURRENCY; };
+  __TEST__.photoCycle = function () { return _photoCycle; };
   __TEST__.cloudMeta = cloudMetaRead;
   __TEST__.cloudIsEmail = cloudIsEmail;
   __TEST__.cloudParseAuthHash = cloudParseAuthHash;

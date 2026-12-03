@@ -73,6 +73,9 @@ iOS Safari 에서 `input[type=date]` · `input[type=time]` 이 카드 오른쪽 
 - **저장 구조**: `sake_note_journals` 한 행(`user_id` PK · `data` jsonb · `updated_at`)에 업장·방문·주류 JSON.
   사진은 `sake-note-photos` 버킷의 `{user_id}/{photo_id}.jpg` 에 올리고 기록에는 `idb:{photo_id}` 참조만 남긴다
   (base64 를 DB 에 넣지 않는다). 다른 기기에서 열면 그 사진을 내려받아 IndexedDB 에 캐시해 오프라인에서도 보인다.
+- **사진은 4장씩 동시에**: 업로드·다운로드 모두 순서대로 한 장씩이 아니라 `cloudMapLimit(arr, 4, fn)` 으로
+  4장씩 병렬로 주고받는다. 한 장이 네트워크 오류로 실패해도 그 한 장만 세고 나머지는 계속 가며,
+  받는 쪽은 몇 장마다 화면을 다시 그려 기다리는 동안에도 사진이 차오르는 게 보인다(저장은 마지막에 한 번).
 - **보내지 않는 것**: AI·카카오 API 키(`apiKey`·`apiKeys`·`kakaoKey`)는 클라우드 payload 에서 빼고,
   클라우드 기록을 불러올 때도 이 기기에 있던 키를 그대로 둔다. 사진 바이너리도 JSON 에는 넣지 않는다.
 - **강제 덮어쓰기 없음**: 로그인 직후나 시작할 때 클라우드와 이 기기 기록이 **둘 다** 있으면
