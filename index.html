@@ -8426,7 +8426,8 @@ function cloudUpdateBadge() {
 /* 사진 동기화 상태 한 줄 — 기록이 아니라 사진이 몇 장 오갔는지·왜 실패했는지 보이게 */
 function cloudPhotoStatusText() {
   var m = cloudMetaRead();
-  var refs = cloudPhotoRefs();
+  /* 데모 표본 그림(seed:)은 실제 업로드 사진이 아니다 — 세지 않는다 */
+  var refs = cloudPhotoRefs().filter(function (p) { return String(p.src || '').indexOf('seed:') !== 0; });
   if (m.photoError) return '사진 오류: ' + m.photoError;
   if (!refs.length) return '';
   var up = 0, here = 0;
