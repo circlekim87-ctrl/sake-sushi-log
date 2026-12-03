@@ -8419,42 +8419,36 @@ async function cloudDownloadPhotos(tok) {
   });
   var got = 0, failed = 0, painted = 0;
   var wasSuppress = _cloudSuppress === true;
-  /* 받는 동안의 화면 갱신이 저장(→ 다시 올리기 예약)을 만들지 않게 잠근다. 끝나면 원래대로 */
-  _cloudSuppress = true;
-  try {
-    await cloudMapLimit(todo, CLOUD_PHOTO_CONCURRENCY, async function (p) {
-      try {
-        var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
-          cloudPhotoPath(p.id), { token: tok, binary: true });
-        if (!r.ok || !r.blob) {
-          /* 404·NoSuchKey 는 아직 어느 기기에서도 안 올린 사진일 수 있다 — 다음 동기화에서 다시 본다.
-             그 밖의 오류(401·403·500 등)는 원인을 알 수 있게 남긴다. */
-          if (r && !r.ok && r.status !== 404 && !cloudIsSetupMissing(r)) {
-            failed++;
-            if (!m.photoError) m.photoError = cloudPhotoFailText('다운로드', r);
-          }
-          return;
+  await cloudMapLimit(todo, CLOUD_PHOTO_CONCURRENCY, async function (p) {
+    try {
+      var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
+        cloudPhotoPath(p.id), { token: tok, binary: true });
+      if (!r.ok || !r.blob) {
+        /* 404·NoSuchKey 는 아직 어느 기기에서도 안 올린 사진일 수 있다 — 다음 동기화에서 다시 본다.
+           그 밖의 오류(401·403·500 등)는 원인을 알 수 있게 남긴다. */
+        if (r && !r.ok && r.status !== 404 && !cloudIsSetupMissing(r)) {
+          failed++;
+          if (!m.photoError) m.photoError = cloudPhotoFailText('다운로드', r);
         }
-        var data = await cloudBlobDataUrl(r.blob);
-        var ref = await photoStore(p.id, data);
-        if (!ref) return;
-        p.src = ref;
-        got++;
-        /* 다 끝나길 기다리지 않고 몇 장마다 그린다 — 기다리는 동안 사진이 차오르는 게 보인다.
-           저장(saveState)은 아래에서 마지막에 한 번만 한다 */
-        if (got - painted >= CLOUD_PHOTO_PAINT_EVERY) {
-          painted = got;
-          if (typeof render === 'function') render();
-          if (typeof applyI18n === 'function') applyI18n();
-        }
-      } catch (e) {
-        failed++;
-        if (!m.photoError) m.photoError = '다운로드 실패: ' + ((e && e.message) || 'network');
+        return;
       }
-    });
-  } finally {
-    _cloudSuppress = wasSuppress;
-  }
+      var data = await cloudBlobDataUrl(r.blob);
+      var ref = await photoStore(p.id, data);
+      if (!ref) return;
+      p.src = ref;
+      got++;
+      /* 다 끝나길 기다리지 않고 몇 장마다 그린다 — 기다리는 동안 사진이 차오르는 게 보인다.
+         저장(saveState)은 아래에서 마지막에 한 번만 한다 */
+      if (got - painted >= CLOUD_PHOTO_PAINT_EVERY) {
+        painted = got;
+        if (typeof render === 'function') render();
+        if (typeof applyI18n === 'function') applyI18n();
+      }
+    } catch (e) {
+      failed++;
+      if (!m.photoError) m.photoError = '다운로드 실패: ' + ((e && e.message) || 'network');
+    }
+  });
   var missing = 0;
   list.forEach(function (q) {
     if (!(typeof PHOTO_MEM !== 'undefined' && PHOTO_MEM[q.id])) missing++;
