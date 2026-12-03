@@ -8013,16 +8013,46 @@ function cloudBlobDataUrl(blob) {
     } catch (e) { reject(e); }
   });
 }
+/* IndexedDB 사진(photoHydrate)이 아직 메모리에 안 올라왔으면 먼저 기다린다.
+   기다리지 않으면 사진을 '이 기기에 없다'고 잘못 보고 동기화가 빈손으로 끝난다. */
+function cloudPhotosReady() {
+  if (typeof PHOTO_READY !== 'undefined' && !PHOTO_READY && typeof photoHydrate === 'function') {
+    return new Promise(function (res) {
+      try { photoHydrate(function () { res(); }); } catch (e) { res(); }
+    });
+  }
+  return Promise.resolve();
+}
+/* 이 기기에 기록은 있지만 아직 안 올린 사진이 있는가 (한 번 skip 된 것도 다시 센다) */
+function cloudPhotoNeedsUpload(list, m) {
+  var arr = list || cloudPhotoRefs();
+  return arr.some(function (p) {
+    return p && p.id && m.uploaded[p.id] !== 1 && m.uploaded[p.id] !== 'big' && !!cloudPhotoData(p);
+  });
+}
+/* 기록에는 있는데 이 기기 메모리(PHOTO_MEM)에 아직 없는 사진이 있는가 */
+function cloudPhotoNeedsDownload(list) {
+  var arr = list || cloudPhotoRefs();
+  return arr.some(function (p) {
+    if (!p || !p.id) return false;
+    if (typeof PHOTO_MEM !== 'undefined' && PHOTO_MEM[p.id]) return false;
+    return (p.src || '').indexOf('seed:') !== 0;
+  });
+}
 /* 사진 올리기 — 이 기기에 바이트가 있고 아직 안 올린 것만 */
 async function cloudUploadPhotos(tok) {
+  await cloudPhotosReady();
   var list = cloudPhotoRefs();
   var m = cloudMetaRead();
-  var todo = list.filter(function (p) { return p.id && !m.uploaded[p.id]; });
+  var todo = list.filter(function (p) {
+    return p.id && m.uploaded[p.id] !== 1 && m.uploaded[p.id] !== 'big';
+  });
   var done = 0;
   for (var i = 0; i < todo.length; i++) {
     var p = todo[i];
     var data = cloudPhotoData(p);
-    if (!data) { m.uploaded[p.id] = 'skip'; continue; }
+    /* 바이트가 없으면 영구 skip 으로 막지 않는다 — 다음 동기화에서 다시 시도 */
+    if (!data) { delete m.uploaded[p.id]; continue; }
     var size = Math.round(data.length * 0.75);
     if (size > CLOUD_PHOTO_MAX) { m.uploaded[p.id] = 'big'; continue; }
     try {
@@ -8049,14 +8079,17 @@ async function cloudUploadPhotos(tok) {
 }
 /* 사진 내려받기 — 이 기기에 없는 사진을 Storage 에서 받아 IndexedDB 에 캐시 */
 async function cloudDownloadPhotos(tok) {
+  await cloudPhotosReady();
   var list = cloudPhotoRefs();
   var m = cloudMetaRead();
+  var seen = {};   /* 이번 사이클에서만 중복 시도를 막는다 — 400/404 로 영구 차단하지 않는다 */
   var todo = list.filter(function (p) {
     if (!p.id) return false;
     if (typeof PHOTO_MEM !== 'undefined' && PHOTO_MEM[p.id]) return false;
     var src = p.src || '';
     if (src.indexOf('seed:') === 0) return false;
-    if (m.miss[p.id]) return false;
+    if (seen[p.id]) return false;
+    seen[p.id] = 1;
     return true;
   });
   var got = 0;
@@ -8066,7 +8099,7 @@ async function cloudDownloadPhotos(tok) {
       var r = await cloudFetch('/storage/v1/object/authenticated/' + CLOUD_BUCKET + '/' +
         cloudPhotoPath(p.id), { token: tok, binary: true });
       if (!r.ok || !r.blob) {
-        if (r.status === 400 || r.status === 404) m.miss[p.id] = 1;
+        /* 아직 다른 기기에서도 안 올라온 사진일 수 있다 — 다음 동기화에서 다시 본다 */
         continue;
       }
       var data = await cloudBlobDataUrl(r.blob);
@@ -8250,6 +8283,22 @@ async function cloudSync(silent) {
   }
   if (remote.updated === m.lastRemote) {
     if (m.dirtyAt) return cloudPush();
+    /* 기록 자체는 그대로여도 사진만 어긋나 있을 수 있다 — 올릴 것/받을 것이 있으면 맞춘다 */
+    var phList = cloudPhotoRefs();
+    var mNow = cloudMetaRead();
+    var needUp = cloudPhotoNeedsUpload(phList, mNow);
+    var needDown = cloudPhotoNeedsDownload(phList);
+    if (needUp || needDown) {
+      _cloudBusy = true;
+      try {
+        if (needUp) await cloudUploadPhotos(token);
+        if (needDown) await cloudDownloadPhotos(token);
+      } catch (e) {
+        /* 한 장 실패는 다음 동기화에서 다시 시도한다 */
+      } finally {
+        _cloudBusy = false;
+      }
+    }
     cloudSetStatus('synced');
     cloudRefreshSettings();
     return true;
